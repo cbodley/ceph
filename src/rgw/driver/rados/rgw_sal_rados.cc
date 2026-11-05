@@ -4318,7 +4318,7 @@ int RadosMultipartUpload::abort(const DoutPrefixProvider *dpp, CephContext *cct,
   const std::string tag = "ABORTED";
   bufferlist tag_bl;
   tag_bl.append(tag);
-  int ret = set_completion_record(dpp, y, &tag_bl, tag);
+  int ret = set_completion_record(dpp, y, tag_bl, tag);
   if (ret < 0) {
     // the meta object was already flagged or deleted
     return -ERR_NO_SUCH_UPLOAD;
@@ -4425,31 +4425,53 @@ int RadosMultipartUpload::abort(const DoutPrefixProvider *dpp, CephContext *cct,
   return (ret == -ENOENT) ? -ERR_NO_SUCH_UPLOAD : ret;
 }
 
-int RadosMultipartUpload::set_completion_record(const DoutPrefixProvider* dpp, optional_yield y,
-                                                const bufferlist* tag, const std::string& instance)
+
+int MPRadosSerializer::write_meta(const DoutPrefixProvider* dpp,
+                                  optional_yield y,
+                                  meta_write_func auto& func)
 {
-  std::unique_ptr<rgw::sal::Object> meta_obj = get_meta_obj();
-  rgw_raw_obj raw_obj;
-  static_cast<RadosObject*>(meta_obj.get())->get_raw_obj(&raw_obj);
-  rgw_rados_ref ref;
-  int ret = store->getRados()->get_raw_obj_ref(dpp, raw_obj, &ref);
-  if (ret < 0) {
-    return ret;
-  }
   librados::ObjectWriteOperation op;
   op.assert_exists();
-  if (tag) {
-    bufferlist instance_bl;
-    instance_bl.append(instance);
+  func(lock_state, op);
+  return rgw_rados_operate(dpp, ioctx, oid, std::move(op), y);
+}
+
+int RadosMultipartUpload::set_completion_record(const DoutPrefixProvider* dpp,
+                                                optional_yield y,
+                                                const bufferlist& tag,
+                                                const std::string& instance)
+{
+  bufferlist instance_bl;
+  instance_bl.append(instance);
+
+  auto func = [&tag, &instance_bl] (::rados::cls::lock::Lock& lock,
+                                    librados::ObjectWriteOperation& op)
+  {
+    // assert that we still hold our lock
+    lock.assert_locked_exclusive(&op);
     // assert that we haven't set a completion tag yet
     op.cmpxattr(RGW_ATTR_MP_COMPLETION_TAG, LIBRADOS_CMPXATTR_OP_EQ, bufferlist());
-    op.setxattr(RGW_ATTR_MP_COMPLETION_TAG, *tag);
+    op.setxattr(RGW_ATTR_MP_COMPLETION_TAG, tag);
     op.setxattr(RGW_ATTR_MP_COMPLETION_INSTANCE, instance_bl);
-  } else {
+  };
+  return serializer.write_meta(dpp, y, func);
+}
+
+int RadosMultipartUpload::clear_completion_record(const DoutPrefixProvider* dpp,
+                                                  optional_yield y,
+                                                  const bufferlist& tag)
+{
+  auto func = [&tag] (::rados::cls::lock::Lock&,
+                      librados::ObjectWriteOperation& op)
+  {
+    // note that we don't assert_locked_exclusive() here, so we can clear this
+    // state after lock expiration. just assert that we're clearing the
+    // same completion tag we set before
+    op.cmpxattr(RGW_ATTR_MP_COMPLETION_TAG, LIBRADOS_CMPXATTR_OP_EQ, tag);
     op.rmxattr(RGW_ATTR_MP_COMPLETION_TAG);
     op.rmxattr(RGW_ATTR_MP_COMPLETION_INSTANCE);
-  }
-  return rgw_rados_operate(dpp, ref.ioctx, ref.obj.oid, std::move(op), y);
+  };
+  return serializer.write_meta(dpp, y, func);
 }
 
 // the head a completion record names. "null" names the head object of
@@ -4896,11 +4918,11 @@ int RadosMultipartUpload::complete(const DoutPrefixProvider *dpp,
   // record this completion's tag, the ID tag its head will carry, and the
   // version it writes: its own instance in a version-enabled bucket,
   // otherwise the null one
+  bufferlist tag_bl;
+  tag_bl.append(tag.c_str(), tag.size() + 1);
   {
     const std::string& instance = target_obj->get_instance();
-    bufferlist tag_bl;
-    tag_bl.append(tag.c_str(), tag.size() + 1);
-    ret = set_completion_record(dpp, y, &tag_bl, instance.empty() ? "null" : instance);
+    ret = set_completion_record(dpp, y, tag_bl, instance.empty() ? "null" : instance);
     if (ret == -ECANCELED) {
       // RGW_ATTR_MP_COMPLETION_TAG was already set. read the updated attrs
       rgw::sal::Attrs meta_attrs;
@@ -4952,7 +4974,7 @@ int RadosMultipartUpload::complete(const DoutPrefixProvider *dpp,
   if (ret < 0) {
     if (ret != -ETIMEDOUT) {
       // the head was not written, so a retry may still complete the upload
-      std::ignore = set_completion_record(dpp, y, nullptr, {});
+      std::ignore = clear_completion_record(dpp, y, tag_bl);
     }
     return ret;
   }
