@@ -1004,8 +1004,6 @@ protected:
   int clear_completion_record(const DoutPrefixProvider* dpp, optional_yield y,
                               const bufferlist& tag);
   std::unique_ptr<rgw::sal::Object> recorded_head(const rgw::sal::Attrs& meta_attrs);
-  int head_carries(const DoutPrefixProvider* dpp, optional_yield y,
-                   rgw::sal::Object* head, const bufferlist& tag);
 };
 
 class LCRadosSerializer : public StoreLCSerializer {

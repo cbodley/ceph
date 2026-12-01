@@ -4487,21 +4487,6 @@ std::unique_ptr<rgw::sal::Object> RadosMultipartUpload::recorded_head(const rgw:
   return bucket->get_object(rgw_obj_key(mp_obj.get_key(), instance));
 }
 
-// 1 if the head carries the ID tag, 0 if it does not or is gone
-int RadosMultipartUpload::head_carries(const DoutPrefixProvider* dpp, optional_yield y,
-                                       rgw::sal::Object* head, const bufferlist& tag)
-{
-  int ret = head->load_obj_state(dpp, y);
-  if (ret == -ENOENT) {
-    return 0;
-  }
-  if (ret < 0) {
-    return ret;
-  }
-  bufferlist id_tag;
-  return head->get_attr(RGW_ATTR_ID_TAG, id_tag) && id_tag.contents_equal(tag);
-}
-
 std::unique_ptr<rgw::sal::Object> RadosMultipartUpload::get_meta_obj()
 {
   auto obj = std::make_unique<RadosObject>(
