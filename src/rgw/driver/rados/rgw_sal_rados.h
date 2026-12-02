@@ -924,7 +924,7 @@ public:
   void clear_locked() { locked = false; }
 
   int write_meta(const DoutPrefixProvider* dpp, optional_yield y,
-                 meta_write_func auto& func);
+                 const meta_write_func auto& func);
 };
 
 class RadosMultipartUpload : public StoreMultipartUpload {
